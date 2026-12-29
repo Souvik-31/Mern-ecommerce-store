@@ -2,6 +2,8 @@ import { create } from "zustand";
 import axios from "../lib/axios";
 import { toast } from "react-hot-toast";
 
+let cartRequest = 0;
+
 export const useCartStore = create((set, get) => ({
 	cart: [],
 	coupon: null,
@@ -34,13 +36,15 @@ export const useCartStore = create((set, get) => ({
 	},
 
 	getCartItems: async () => {
+		const request = ++cartRequest;
 		try {
 			const res = await axios.get("/cart");
+			if (request !== cartRequest) return;
 			set({ cart: res.data });
 			get().calculateTotals();
 		} catch (error) {
-			set({ cart: [] });
-			toast.error(error.response.data.message || "An error occurred");
+			if (request !== cartRequest) return;
+			toast.error(error.response?.data?.message || "Unable to refresh cart");
 		}
 	},
 	clearCart: async () => {
@@ -83,15 +87,9 @@ export const useCartStore = create((set, get) => ({
 		get().calculateTotals();
 	},
 	calculateTotals: () => {
-		const { cart, coupon } = get();
-		const subtotal = cart.reduce((sum, item) => sum + item.price * item.quantity, 0);
-		let total = subtotal;
-
-		if (coupon) {
-			const discount = subtotal * (coupon.discountPercentage / 100);
-			total = subtotal - discount;
-		}
-
-		set({ subtotal, total });
+		const { cart, coupon, isCouponApplied } = get();
+		const subtotal = cart.reduce((sum, item) => sum + Math.round(item.price * 100) * item.quantity, 0);
+		const discount = isCouponApplied && coupon ? Math.round(subtotal * coupon.discountPercentage / 100) : 0;
+		set({ subtotal: subtotal / 100, total: (subtotal - discount) / 100 });
 	},
 }));

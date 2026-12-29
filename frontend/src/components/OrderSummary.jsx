@@ -1,14 +1,10 @@
-import React from "react";
+import React, { useState } from "react";
 import { motion } from "framer-motion";
 import { useCartStore } from "../stores/useCartStore";
 import { Link } from "react-router-dom";
 import { MoveRight } from "lucide-react";
-import { loadStripe } from "@stripe/stripe-js";
+import { toast } from "react-hot-toast";
 import axios from "../lib/axios";
-
-const stripePromise = loadStripe(
-	"pk_test_51RQqogCSkzjc3vPF9KGhkNxfK8CqQek0fDm1YSJaMyOd2KcNDE7YJr64ykYPDuUVzyFhwxwiCVmaBKetjIgjA3Lq00ZpxTYKBf"
-);
 
 const OrderSummary = () => {
 	const { total, subtotal, coupon, isCouponApplied, cart } = useCartStore();
@@ -18,20 +14,21 @@ const OrderSummary = () => {
 	const formattedTotal = total.toFixed(2);
 	const formattedSavings = savings.toFixed(2);
 
+	const [busy, setBusy] = useState(false);
 	const handlePayment = async () => {
-		const stripe = await stripePromise;
-		const res = await axios.post("/payments/create-checkout-session", {
-			products: cart,
-			couponCode: coupon ? coupon.code : null,
-		});
-
-		const session = res.data;
-		const result = await stripe.redirectToCheckout({
-			sessionId: session.id,
-		});
-
-		if (result.error) {
-			console.error("Error:", result.error);
+		if (busy) return;
+		setBusy(true);
+		try {
+			const { data } = await axios.post("/payments/create-checkout-session", {
+				products: cart.map(({ _id, quantity }) => ({ productId: _id, quantity })),
+				couponCode: isCouponApplied ? coupon?.code : null,
+				expectedAmount: Math.round(total * 100),
+			}, { timeout: 20000 });
+			if (!data.url) throw new Error("Missing checkout URL");
+			window.location.assign(data.url);
+		} catch (error) {
+			toast.error(error.response?.data?.message || "Unable to open checkout. Please try again.");
+			setBusy(false);
 		}
 	};
 
@@ -74,9 +71,10 @@ const OrderSummary = () => {
 					className='flex w-full items-center justify-center rounded-lg bg-cyan-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-cyan-700 focus:outline-none focus:ring-4 focus:ring-cyan-300'
 					whileHover={{ scale: 1.05 }}
 					whileTap={{ scale: 0.95 }}
+					disabled={busy || !cart.length}
 					onClick={handlePayment}
 				>
-					Proceed to Checkout
+					{busy ? "Opening checkout..." : "Proceed to Checkout"}
 				</motion.button>
 
 				<div className='flex items-center justify-center gap-2'>
