@@ -32,7 +32,7 @@ A full-stack e-commerce application built with the MERN stack (MongoDB, Express.
 - Zustand (state management)
 - React Router DOM
 - Axios
-- Stripe.js
+- Stripe-hosted Checkout
 - Framer Motion
 - Recharts (analytics)
 - Lucide React (icons)
@@ -80,7 +80,7 @@ A full-stack e-commerce application built with the MERN stack (MongoDB, Express.
 - MongoDB instance (local or cloud)
 - Stripe account (for payments)
 - Cloudinary account (for media uploads)
-- Redis server (optional, for session/cache)
+- Redis server for sessions and caching
 
 ### 1. Clone the repository
 
@@ -91,16 +91,19 @@ cd Mern-ecommerce-store
 
 ### 2. Setup Environment Variables
 
-- Create a `.env` file in `backend/` with the following variables:
+- Copy `.env.example` to `.env` in the project root and fill in the values.
 
 ```
 MONGO_URI=your_mongo_connection_string
-JWT_SECRET=your_jwt_secret
+ACCESS_TOKEN_SECRET=your_access_secret
+REFRESH_TOKEN_SECRET=your_refresh_secret
+CLIENT_URL=http://localhost:5173
 STRIPE_SECRET_KEY=your_stripe_secret
+STRIPE_WEBHOOK_SECRET=your_endpoint_signing_secret
 CLOUDINARY_CLOUD_NAME=your_cloud_name
 CLOUDINARY_API_KEY=your_api_key
 CLOUDINARY_API_SECRET=your_api_secret
-REDIS_URL=your_redis_url
+UPSTASH_REDIS_URL=your_redis_url
 ```
 
 ### 3. Install Dependencies
@@ -130,6 +133,22 @@ npm run dev
 
 - Backend runs on [http://localhost:5000](http://localhost:5000)
 - Frontend runs on [http://localhost:5173](http://localhost:5173) (default Vite port)
+
+## Stripe Checkout
+
+Use a MongoDB replica set or sharded cluster with transaction support. The order, cart and coupon changes commit together. Pending checkout snapshots expire after 30 days. Complete any old checkout sessions before deploying this version.
+
+For local testing, use a Stripe test secret key. Sign in to the Stripe CLI and run the following command in a separate terminal.
+
+~~~bash
+stripe listen --events checkout.session.completed,checkout.session.async_payment_succeeded --forward-to localhost:5000/api/payments/webhook
+~~~
+
+Set STRIPE_WEBHOOK_SECRET in the root .env to the signing secret printed by the listener and restart the backend. Keep the listener running. The webhook returns 503 without a signing secret. The signed-in return page can still confirm payment independently.
+
+For deployment, register the same two events at the public HTTPS endpoint /api/payments/webhook. Use that endpoint's own signing secret and set CLIENT_URL to the frontend origin. Never put Stripe secrets in frontend environment variables.
+
+Run npm test from the root for offline payment tests. To check the full integration, place an order from the cart in Stripe test mode. Check that the order appears once after reloading the confirmation page and resending the event. Verify that cancellation leaves the cart and coupon unchanged. A generic Stripe CLI fixture lacks the store's checkout metadata and will be ignored.
 
 ## Scripts
 
