@@ -1,12 +1,12 @@
 import React from "react";
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { UserPlus, Mail, Lock, User, ArrowRight, Loader } from "lucide-react";
 import { motion } from "framer-motion";
 import { useUserStore } from "../stores/useUserStore";
 
 const SignUpPage = () => {
-	// const loading = false; // Simulating loading state
+	const { state } = useLocation();
 	const [formData, setFormData] = useState({
 		name: "",  
 		email: "",
@@ -18,7 +18,6 @@ const SignUpPage = () => {
 
 	const handleSubmit = (e) => {
 		e.preventDefault();
-		console.log("called here");
 		signup(formData);
 	};
 
@@ -151,7 +150,7 @@ const SignUpPage = () => {
 
 					<p className='mt-8 text-center text-sm text-gray-400'>
 						Already have an account?{" "}
-						<Link to='/login' className='font-medium text-cyan-400 hover:text-cyan-300'>
+						<Link state={state} to='/login' className='font-medium text-cyan-400 hover:text-cyan-300'>
 							Login here <ArrowRight className='inline h-4 w-4' />
 						</Link>
 					</p>

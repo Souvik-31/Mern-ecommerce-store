@@ -1,19 +1,18 @@
 import React from "react";
 import { useState } from "react";
 import { motion } from "framer-motion";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { LogIn, Mail, Lock, ArrowRight, Loader, User } from "lucide-react";
 import { useUserStore } from "../stores/useUserStore";
 
 const LoginPage = () => {
-	// const loading = false;
+	const { state } = useLocation();
 	const [email, setEmail] = useState("");
 	const [password, setPassword] = useState("");
 
 	const { login, loading, loginAsGuest, loginAsGuestAdmin } = useUserStore();
 	const handleSubmit = (e) => {
 		e.preventDefault();
-		console.log(email, password);
 		login(email, password);
 	};
 
@@ -134,7 +133,7 @@ const LoginPage = () => {
 
 					<p className='mt-8 text-center text-sm text-gray-400'>
 						Not a member?{" "}
-						<Link to='/signup' className='font-medium text-cyan-400 hover:text-cyan-300'>
+						<Link state={state} to='/signup' className='font-medium text-cyan-400 hover:text-cyan-300'>
 							Sign up now <ArrowRight className='inline h-4 w-4' />
 						</Link>
 					</p>
