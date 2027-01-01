@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import axios from "../lib/axios";
+import axios from "../lib/axios.js";
 import { toast } from "react-hot-toast";
 
 let cartRequest = 0;
@@ -47,8 +47,9 @@ export const useCartStore = create((set, get) => ({
 			toast.error(error.response?.data?.message || "Unable to refresh cart");
 		}
 	},
-	clearCart: async () => {
-		set({ cart: [], coupon: null, total: 0, subtotal: 0 });
+	clearCart: () => {
+		cartRequest++;
+		set({ cart: [], coupon: null, isCouponApplied: false, total: 0, subtotal: 0 });
 	},
 	addToCart: async (product) => {
 		try {
@@ -66,7 +67,7 @@ export const useCartStore = create((set, get) => ({
 			});
 			get().calculateTotals();
 		} catch (error) {
-			toast.error(error.response.data.message || "An error occurred");
+			toast.error(error.response?.data?.message || "An error occurred");
 		}
 	},
 	removeFromCart: async (productId) => {

@@ -1,17 +1,18 @@
 import React, { useEffect, useState } from "react";
-import axios from "axios";
+import axios from "../lib/axios";
 
 const OrderPage = () => {
     const [orders, setOrders] = useState([]);
+    const [error, setError] = useState(false);
     const [loading, setLoading] = useState(true);
 
     useEffect(() => {
         const fetchOrders = async () => {
             try {
-                const res = await axios.get("/api/orders/my-orders", { withCredentials: true });
+                const res = await axios.get("/orders/my-orders");
                 setOrders(res.data);
-            } catch (err) {
-                setOrders([]);
+            } catch {
+                setError(true);
             } finally {
                 setLoading(false);
             }
@@ -19,6 +20,7 @@ const OrderPage = () => {
         fetchOrders();
     }, []);
 
+    if (error) return <p role="alert" className="p-8">Unable to load your orders. Please try again.</p>;
     if (loading) return <div className="p-8">Loading...</div>;
 
     return (

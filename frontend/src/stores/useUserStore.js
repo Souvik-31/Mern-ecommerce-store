@@ -1,107 +1,114 @@
+import { CanceledError, isCancel } from "axios";
 import { create } from "zustand";
-import axios from "../lib/axios";
 import { toast } from "react-hot-toast";
+import axios from "../lib/axios.js";
+import { useCartStore } from "./useCartStore.js";
 
-export const useUserStore = create((set) => ({
-	user: null,
-	loading: false,
-	checkingAuth: true,
+let profileRequest;
+let refreshRequest;
+let sessionVersion = 0;
+const authOptions = { timeout: 12000, skipRefresh: true };
 
-	signup: async ({ name, email, password, confirmPassword }) => {
-		set({ loading: true });
+function changeUser(user) {
+	sessionVersion++;
+	useCartStore.getState().clearCart();
+	useUserStore.setState({ user, authUnavailable: false });
+}
 
-		if (password !== confirmPassword) {
-			set({ loading: false });
-			return toast.error("Passwords do not match");
-		}
-
-		try {
-			const res = await axios.post("/auth/signup", { name, email, password });
-			set({ user: res.data, loading: false });
-		} catch (error) {
-			set({ loading: false });
-			toast.error(error.response.data.message || "An error occurred");
-		}
-	},
-	login: async (email, password) => {
-		set({ loading: true });
-
-		try {
-			const res = await axios.post("/auth/login", { email, password });
-
-			set({ user: res.data, loading: false });
-		} catch (error) {
-			set({ loading: false });
-			toast.error(error.response.data.message || "An error occurred");
-		}
-	},
-	loginAsGuest: async () => {
+export const useUserStore = create((set, get) => {
+	async function signIn(path, body, message) {
+		if (get().loading || get().checkingAuth) return;
 		set({ loading: true });
 		try {
-			const res = await axios.post("/auth/guest");
-			set({ user: res.data, loading: false });
-			toast.success("Logged in as Guest");
+			const { data } = await axios.post(path, body, authOptions);
+			changeUser(data);
+			if (message) toast.success(message);
 		} catch (error) {
+			toast.error(error.response?.data?.message || "Unable to sign in. Please try again.");
+		} finally {
 			set({ loading: false });
-			toast.error(error.response?.data?.message || "An error occurred");
 		}
-	},
-	loginAsGuestAdmin: async () => {
-		set({ loading: true });
-		try {
-			const res = await axios.post("/auth/guest-admin");
-			set({ user: res.data, loading: false });
-			toast.success("Logged in as Guest Admin");
-		} catch (error) {
-			set({ loading: false });
-			toast.error(error.response?.data?.message || "An error occurred");
-		}
-	},
+	}
 
-	logout: async () => {
-		try {
-			await axios.post("/auth/logout");
-			set({ user: null });
-		} catch (error) {
-			toast.error(error.response?.data?.message || "An error occurred during logout");
-		}
-	},
+	return {
+		user: null,
+		loading: false,
+		checkingAuth: true,
+		authUnavailable: false,
 
-	checkAuth: async () => {
-		set({ checkingAuth: true });
-		try {
-			const response = await axios.get("/auth/profile");
-			set({ user: response.data, checkingAuth: false });
-		} catch (error) {
-			console.log(error.message);
-			set({ checkingAuth: false, user: null });
-		}
-	},
+		signup: ({ name, email, password, confirmPassword }) => {
+			if (password !== confirmPassword) return toast.error("Passwords do not match");
+			return signIn("/auth/signup", { name, email, password });
+		},
+		login: (email, password) => signIn("/auth/login", { email, password }),
+		loginAsGuest: () => signIn("/auth/guest", undefined, "Logged in as Guest"),
+		loginAsGuestAdmin: () => signIn("/auth/guest-admin", undefined, "Logged in as Guest Admin"),
 
-	refreshToken: async () => {
-		try {
-			await axios.post("/auth/refresh-token");
-		} catch (error) {
-			set({ user: null });
-			throw error;
-		}
-	},
-}));
+		logout: async () => {
+			if (get().loading) return;
+			set({ loading: true });
+			changeUser(null);
+			try {
+				// Allow a pending refresh to finish before the server clears its cookies.
+				await refreshRequest?.catch(() => {});
+				await axios.post("/auth/logout", {}, authOptions);
+			} catch {
+				toast.error("Could not confirm sign-out. Reconnect and sign out again.");
+			} finally {
+				set({ loading: false });
+			}
+		},
 
-// A Stripe return can arrive after the access cookie expires.
-let refreshPromise = null;
+		checkAuth: () => {
+			if (profileRequest) return profileRequest;
+			set({ checkingAuth: true, authUnavailable: false });
+			profileRequest = axios.get("/auth/profile", { timeout: 12000 })
+				.then(({ data }) => changeUser(data))
+				.catch(error => {
+					if (error.response?.status !== 401 && !isCancel(error)) set({ authUnavailable: true });
+				})
+				.finally(() => {
+					profileRequest = null;
+					set({ checkingAuth: false });
+				});
+			return profileRequest;
+		},
+	};
+});
+
+// A late response from an earlier login must never populate a different user's cart.
+axios.interceptors.request.use(config => {
+	config.sessionVersion = sessionVersion;
+	return config;
+});
+
 axios.interceptors.response.use(
-	response => response,
+	response => {
+		const { sessionVersion: version, url } = response.config;
+		if (version !== sessionVersion && /^\/(cart|coupons|orders|payments)(\/|$)/.test(url)) {
+			throw new CanceledError("Session changed");
+		}
+		return response;
+	},
 	async error => {
 		const request = error.config;
-		if (error.response?.status !== 401 || !request || request._retry || request.url === "/auth/refresh-token") {
+		if (error.response?.status !== 401 || !request || request.skipRefresh ||
+			request.sessionVersion !== sessionVersion || request.signal?.aborted) throw error;
+		if (request._retry) {
+			changeUser(null);
 			throw error;
 		}
-		request._retry = true;
-		refreshPromise ??= useUserStore.getState().refreshToken().finally(() => {
-			refreshPromise = null;
-		});
-		await refreshPromise;
-		return axios(request);
+
+		refreshRequest ??= axios.post("/auth/refresh-token", {}, authOptions)
+			.catch(refreshError => {
+				if (refreshError.response?.status === 401 && request.sessionVersion === sessionVersion) {
+					changeUser(null);
+				}
+				throw refreshError;
+			})
+			.finally(() => { refreshRequest = null; });
+		await refreshRequest;
+		if (request.sessionVersion !== sessionVersion) throw error;
+		return axios({ ...request, _retry: true });
 	}
 );
