@@ -104,6 +104,8 @@ async function applyPurchase(checkout, transaction) {
 	if (customer) {
 		await User.updateOne({ _id: user }, {
 			$set: { cartItems: remainingCart(customer.cartItems, products) },
+			// Preserve the owner of a paid guest order after their session expires.
+			$unset: { guestCleanupAt: 1 },
 		}, { session: transaction });
 	}
 	// Preserve the existing reward threshold of 20,000 paise and one coupon per user.

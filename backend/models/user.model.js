@@ -18,6 +18,8 @@ const userSchema = new mongoose.Schema({
         required: [true, "Password is required"],
         minlength: [6, "Password must be at least 6 characters long"],
     },
+    // Only newly created guests receive a cleanup deadline.
+    guestCleanupAt: { type: Date, expires: 0 },
     cartItems: [
         {
             quantity: {

@@ -124,5 +124,6 @@ test("signed webhook alone creates one order, repeated webhook and browser retur
 	await checkoutSuccess({ body: { sessionId: session.id }, user: { _id: user } }, { json: body => response = body });
 	assert.equal(response.orderId, saved._id);
 	assert.equal(response.totalAmount, 251.1);
+	assert.deepEqual(cart.mock.calls[0].arguments[1].$unset, { guestCleanupAt: 1 });
 	for (const method of [save, reward, cart]) assert.equal(method.mock.callCount(), 1);
 });
