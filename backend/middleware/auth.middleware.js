@@ -1,36 +1,18 @@
-import jwt from "jsonwebtoken";
+import { authenticatedUserId } from "../services/session.service.js";
 import User from "../models/user.model.js";
 
-export const protectRoute = async (req, res, next) => {
+export async function protectRoute(req, res, next) {
 	try {
-		const accessToken = req.cookies.accessToken;
-
-		if (!accessToken) {
-			return res.status(401).json({ message: "Unauthorized - No access token provided" });
-		}
-
-		try {
-			const decoded = jwt.verify(accessToken, process.env.ACCESS_TOKEN_SECRET);
-			const user = await User.findById(decoded.userId).select("-password");
-
-			if (!user) {
-				return res.status(401).json({ message: "User not found" });
-			}
-
-			req.user = user;
-
-			next();
-		} catch (error) {
-			if (error.name === "TokenExpiredError") {
-				return res.status(401).json({ message: "Unauthorized - Access token expired" });
-			}
-			throw error;
-		}
+		const userId = await authenticatedUserId(req.cookies.accessToken);
+		const user = userId && await User.findById(userId).select("-password");
+		if (!user) return res.status(401).json({ message: "Please sign in again." });
+		req.user = user;
 	} catch (error) {
-		console.log("Error in protectRoute middleware", error.message);
-		return res.status(401).json({ message: "Unauthorized - Invalid access token" });
+		console.error("Session lookup failed", error.name, error.code);
+		return res.status(503).json({ message: "Unable to check your session. Please try again." });
 	}
-};
+	return next();
+}
 
 export const adminRoute = (req, res, next) => {
 	if (req.user && (req.user.role === "admin" || req.user.role === "guest-admin")) {

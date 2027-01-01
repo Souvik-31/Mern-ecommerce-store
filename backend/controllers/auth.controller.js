@@ -1,208 +1,95 @@
+import { randomUUID } from "node:crypto";
 import User from "../models/user.model.js";
-import jwt from "jsonwebtoken";
-import { redis } from "../lib/redis.js";
+import { clearCookies, endSession, renewAccess, startSession, SESSION_SECONDS } from "../services/session.service.js";
 
-const generateTokens = (userId) => {
-    const accessToken = jwt.sign({ userId }, process.env.ACCESS_TOKEN_SECRET, {
-        expiresIn: "15m",
-    });
-    const refreshToken = jwt.sign({ userId }, process.env.REFRESH_TOKEN_SECRET, {
-        expiresIn: "7d",
-    });
-
-    return { accessToken, refreshToken };
-};
-
-const storeRefreshToken = async (userId, refreshToken) => {
-    await redis.set(`refresh_token:${userId}`, refreshToken, "EX", 7 * 24 * 60 * 60); // 7days
+function profile({ _id, name, email, role }) {
+	return { _id, name, email, role };
 }
 
-const setCookies = (res, accessToken, refreshToken) => {
-	res.cookie("accessToken", accessToken, {
-		httpOnly: true, // prevent XSS attacks, cross site scripting attack
-		secure: process.env.NODE_ENV === "production",
-		sameSite: "strict", // prevents CSRF attack, cross-site request forgery attack
-		maxAge: 15 * 60 * 1000, // 15 minutes
-	});
-	res.cookie("refreshToken", refreshToken, {
-		httpOnly: true, // prevent XSS attacks, cross site scripting attack
-		secure: process.env.NODE_ENV === "production",
-		sameSite: "none", // prevents CSRF attack, cross-site request forgery attack
-		maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
-	});
-};
-
-export const signup = async (req, res) => {
-    const { name, password, email } = req.body;
-    try {
-        const userExists = await User.findOne({ email });
-        if (userExists) {
-            return res.status(400).json({ message: "User already exists" });
-        }
-        const user = await User.create({
-            name,
-            email,
-            password
-        });
-
-        // authenticate the user
-        const {accessToken,refreshToken} = generateTokens(user.id);
-        await storeRefreshToken(user._id, refreshToken);
-
-		setCookies(res, accessToken, refreshToken);
-
-		res.status(201).json({
-			_id: user._id,
-			name: user.name,
-			email: user.email,
-			role: user.role,
-		});
-        
-        res.status(201).json({ user, message: "User created successfully",});
-    } catch (error) {
-        console.log("Error in signup controller", error.message);
-        res.status(500).json({ message: error.message });
-        
-    }
+function authError(res, error) {
+	if (error.code === 11000) return res.status(409).json({ message: "Email is already registered." });
+	if (error.name === "ValidationError") return res.status(400).json({ message: "Invalid account details." });
+	console.error("Authentication unavailable", error.name, error.code);
+	return res.status(503).json({ message: "Authentication is temporarily unavailable. Please try again." });
 }
-export const login = async (req, res) => {
+
+function credentials(body) {
+	if (typeof body?.email !== "string" || typeof body.password !== "string") return null;
+	const email = body.email.trim().toLowerCase();
+	if (!/^[^\s@]+@[^\s@]+$/.test(email) || !body.password) return null;
+	return { email, password: body.password };
+}
+
+async function createAccount(res, fields) {
+	let user;
 	try {
-		const { email, password } = req.body;
-		const user = await User.findOne({ email });
-
-		if (user && (await user.comparePassword(password))) {
-			const { accessToken, refreshToken } = generateTokens(user._id);
-			await storeRefreshToken(user._id, refreshToken);
-			setCookies(res, accessToken, refreshToken);
-
-			res.json({
-				_id: user._id,
-				name: user.name,
-				email: user.email,
-				role: user.role,
-			});
-		} else {
-			res.status(400).json({ message: "Invalid email or password" });
+		user = await User.create(fields);
+		await startSession(res, user._id);
+		return res.status(201).json(profile(user));
+	} catch (error) {
+		if (user && !fields.guestCleanupAt) {
+			return res.status(503).json({ message: "Account created. Please sign in when the service is available." });
 		}
-	} catch (error) {
-		console.log("Error in login controller", error.message);
-		res.status(500).json({ message: error.message });
+		return authError(res, error);
 	}
-};
-export const logout = async (req, res) => {
-    try{
-        const refresh_token = req.cookies.refreshToken;
-        if(refresh_token){
-            const decoded = jwt.verify(refresh_token, process.env.REFRESH_TOKEN_SECRET);
-            await redis.del(`refresh_token:${decoded.userId}`);
-        }
-        res.clearCookie("accessToken");
-        res.clearCookie("refreshToken");
-        res.json({ message: "Logged out successfully" });
-    } catch (error){
-        console.log("Error in logout controller", error.message);
-        res.status(500).json({ message: "Server error", error: error.message });
-    }
-};
+}
 
+export function signup(req, res) {
+	const fields = credentials(req.body);
+	const name = typeof req.body?.name === "string" && req.body.name.trim();
+	if (!fields || !name || fields.password.length < 6) {
+		return res.status(400).json({ message: "Enter a name, email and password of at least 6 characters." });
+	}
+	return createAccount(res, { ...fields, name });
+}
 
-
-// this will refresh the access token
-export const refreshToken = async (req, res) => {
+export async function login(req, res) {
+	const fields = credentials(req.body);
+	if (!fields) return res.status(400).json({ message: "Enter your email and password." });
 	try {
-		const refreshToken = req.cookies.refreshToken;
-
-		if (!refreshToken) {
-			return res.status(401).json({ message: "No refresh token provided" });
+		const user = await User.findOne({ email: fields.email });
+		if (!user || !(await user.comparePassword(fields.password))) {
+			return res.status(401).json({ message: "Invalid email or password." });
 		}
+		await startSession(res, user._id);
+		return res.json(profile(user));
+	} catch (error) {
+		return authError(res, error);
+	}
+}
 
-		const decoded = jwt.verify(refreshToken, process.env.REFRESH_TOKEN_SECRET);
-		const storedToken = await redis.get(`refresh_token:${decoded.userId}`);
+export async function logout(req, res) {
+	clearCookies(res);
+	try {
+		await endSession(req.cookies);
+		return res.json({ message: "Logged out successfully." });
+	} catch (error) {
+		return authError(res, error);
+	}
+}
 
-		if (storedToken !== refreshToken) {
-			return res.status(401).json({ message: "Invalid refresh token" });
+export async function refreshToken(req, res) {
+	try {
+		if (!(await renewAccess(res, req.cookies.refreshToken))) {
+			return res.status(401).json({ message: "Session expired. Please sign in again." });
 		}
-
-		const accessToken = jwt.sign({ userId: decoded.userId }, process.env.ACCESS_TOKEN_SECRET, { expiresIn: "15m" });
-
-		res.cookie("accessToken", accessToken, {
-			httpOnly: true,
-			secure: process.env.NODE_ENV === "production",
-			sameSite: "strict",
-			maxAge: 15 * 60 * 1000,
-		});
-
-		res.json({ message: "Token refreshed successfully" });
+		return res.json({ message: "Token refreshed successfully." });
 	} catch (error) {
-		console.log("Error in refreshToken controller", error.message);
-		res.status(500).json({ message: "Server error", error: error.message });
+		return authError(res, error);
 	}
-};
+}
 
-export const loginGuest = async (req, res) => {
-	try {
-		const guestId = Math.floor(100000 + Math.random() * 900000);
-		const email = `guest_${Date.now()}_${guestId}@example.com`;
-		const name = `Guest ${guestId}`;
-		const password = Math.random().toString(36).substring(2, 10);
+function createGuest(res, role) {
+	const id = randomUUID();
+	return createAccount(res, {
+		email: "guest_" + id + "@example.com",
+		name: (role === "guest-admin" ? "Guest Admin " : "Guest ") + id.slice(0, 8),
+		password: randomUUID(),
+		role,
+		guestCleanupAt: new Date(Date.now() + SESSION_SECONDS * 1000),
+	});
+}
 
-		const user = await User.create({
-			name,
-			email,
-			password,
-			role: "customer",
-		});
-
-		const { accessToken, refreshToken } = generateTokens(user._id);
-		await storeRefreshToken(user._id, refreshToken);
-		setCookies(res, accessToken, refreshToken);
-
-		res.status(201).json({
-			_id: user._id,
-			name: user.name,
-			email: user.email,
-			role: user.role,
-		});
-	} catch (error) {
-		console.log("Error in loginGuest controller", error.message);
-		res.status(500).json({ message: error.message });
-	}
-};
-
-export const loginGuestAdmin = async (req, res) => {
-	try {
-		const guestId = Math.floor(100000 + Math.random() * 900000);
-		const email = `guest_admin_${Date.now()}_${guestId}@example.com`;
-		const name = `Guest Admin ${guestId}`;
-		const password = Math.random().toString(36).substring(2, 10);
-
-		const user = await User.create({
-			name,
-			email,
-			password,
-			role: "guest-admin",
-		});
-
-		const { accessToken, refreshToken } = generateTokens(user._id);
-		await storeRefreshToken(user._id, refreshToken);
-		setCookies(res, accessToken, refreshToken);
-
-		res.status(201).json({
-			_id: user._id,
-			name: user.name,
-			email: user.email,
-			role: user.role,
-		});
-	} catch (error) {
-		console.log("Error in loginGuestAdmin controller", error.message);
-		res.status(500).json({ message: error.message });
-	}
-};
-
-export const getProfile = async (req, res) => {
-	try {
-		res.json(req.user);
-	} catch (error) {
-		res.status(500).json({ message: "Server error", error: error.message });
-	}
-};
+export const loginGuest = (req, res) => createGuest(res, "customer");
+export const loginGuestAdmin = (req, res) => createGuest(res, "guest-admin");
+export const getProfile = (req, res) => res.json(profile(req.user));
